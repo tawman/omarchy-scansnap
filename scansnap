@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# scansnap — ScanSnap-style scanning for Fujitsu ScanSnap / fi-series scanners on Linux.
+# Duplex, 300 dpi colour, deskew + crop, blank-page removal, automatic grey for
+# pages with no colour, auto-rotation, and a searchable PDF (OCR).
+#
+#   scansnap                 scan the feeder into one searchable PDF
+#   scansnap -s              simplex (front side only)
+#   scansnap -g | -b         greyscale | black & white   (default: colour, auto grey)
+#   scansnap -r 600          resolution in dpi (default 300)
+#   scansnap -n invoice-123  file name (default YYYY_MM_DD_HH_MM_SS, like ScanSnap Manager)
+#   scansnap -o DIR          output folder (default $SCANSNAP_DIR or ~/Documents/ScanSnap)
+#   scansnap -l LANG         OCR language(s) for tesseract, e.g. eng or eng+deu (default eng)
+#   scansnap -O              open the PDF when done
+#   scansnap -q              quiet: no desktop notifications
+#   scansnap -P              machine-readable progress lines (used by the Omarchy plugin)
+#   scansnap -R 6 [-o DIR]   list the 6 newest PDFs (TSV) with cached first-page thumbnails
+#
+# Needs: sane (scanimage, fujitsu backend), imagemagick, tesseract + language data.
+# Optional: poppler (pdfinfo/pdftoppm) for page counts and thumbnails in -R.
+set -euo pipefail
+
+out_dir=${SCANSNAP_DIR:-$HOME/Documents/ScanSnap}
+source="ADF Duplex" mode=Color res=300 name="" open=0 force_mode="" lang=eng quiet=0 progress=0 recent=0
+while getopts "sgbr:n:o:l:OqPR:h" opt; do
+  case $opt in
+    s) source="ADF Front" ;;
+    g) force_mode=Gray ;;
+    b) force_mode=Lineart ;;
+    r) res=$OPTARG ;;
+    n) name=$OPTARG ;;
+    o) out_dir=$OPTARG ;;
+    l) lang=$OPTARG ;;
+    O) open=1 ;;
+    q) quiet=1 ;;
+    P) progress=1 quiet=1 ;;
+    R) recent=$OPTARG ;;
+    *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  esac
+done
+
+# Recent scans: one TSV line per PDF, newest first:
+#   MTIME<TAB>BYTES<TAB>PAGES<TAB>THUMB_PATH<TAB>PDF_PATH
+# Thumbnails are cached by path + mtime under ~/.cache/scansnap/thumbs.
+if ((recent > 0)); then
+  [[ $recent =~ ^[0-9]{1,2}$ ]] || exit 2
+  dir=${out_dir/#\~/$HOME}
+  [[ -d $dir ]] || exit 0
+  cache=${XDG_CACHE_HOME:-$HOME/.cache}/scansnap/thumbs
+  mkdir -p "$cache"
+  find "$dir" -maxdepth 1 -type f -iname '*.pdf' -printf '%T@\t%s\t%p\n' 2>/dev/null |
+    sort -rn | head -n "$recent" |
+    while IFS=$'\t' read -r mtime size path; do
+      pages=""; thumb=""
+      command -v pdfinfo >/dev/null && pages=$(pdfinfo "$path" 2>/dev/null | sed -n 's/^Pages: *//p')
+      if command -v pdftoppm >/dev/null; then
+        key=$(printf '%s\t%s' "$path" "$mtime" | md5sum | cut -c1-32)
+        thumb="$cache/$key.png"
+        [[ -s $thumb ]] || pdftoppm -png -singlefile -f 1 -l 1 -scale-to 160 "$path" "${thumb%.png}" 2>/dev/null || thumb=""
+      fi
+      printf '%s\t%s\t%s\t%s\t%s\n' "${mtime%.*}" "$size" "$pages" "$thumb" "$path"
+    done
+  # Keep the cache small: drop thumbnails not used for 30 days.
+  find "$cache" -type f -name '*.png' -atime +30 -delete 2>/dev/null || true
+  exit 0
+fi
+[[ $res =~ ^[0-9]{2,3}$ ]] && ((res >= 50 && res <= 600)) || { echo "resolution must be 50-600" >&2; exit 2; }
+[[ $lang =~ ^[a-z_]{3,8}(\+[a-z_]{3,8})*$ ]] || { echo "invalid OCR language: $lang" >&2; exit 2; }
+[[ $name == */* ]] && { echo "file name must not contain /" >&2; exit 2; }
+out_dir=${out_dir/#\~/$HOME}
+[[ $force_mode == Lineart ]] && mode=Lineart
+[[ $force_mode == Gray ]] && mode=Gray
+
+# Progress protocol (-P): one line per event on stdout.
+#   @status scanning|processing|ocr   @page N   @saved PAGES<TAB>PATH   @error MESSAGE
+emit() { ((progress)) && printf '@%s\n' "$*" || true; }
+say() { ((progress)) || echo "$*"; }
+note() {
+  say "$*"
+  ((quiet)) || { command -v notify-send >/dev/null && notify-send -a scansnap "ScanSnap" "$*"; } || true
+}
+fail() { emit "error $*"; note "$*"; exit 1; }
+
+for tool in scanimage magick tesseract; do
+  command -v "$tool" >/dev/null || fail "Missing $tool (install sane, imagemagick and tesseract)"
+done
+
+dev=${SCANSNAP_DEVICE:-}
+[[ -n $dev ]] || dev=$(scanimage -L 2>/dev/null | sed -n "s/^device \`\(fujitsu:[^']*\)'.*/\1/p" | head -1)
+[[ -n $dev ]] || fail "No Fujitsu scanner found (is it on and the lid open?)"
+
+tmp=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/scansnap.XXXXXX")
+scan_pid=""
+cleanup() { [[ -n $scan_pid ]] && kill "$scan_pid" 2>/dev/null; rm -rf "$tmp"; }
+trap cleanup EXIT
+trap 'emit "error Cancelled"; exit 130' TERM INT
+
+emit "status scanning"
+say "Scanning ($source, $mode, ${res} dpi)..."
+mkfifo "$tmp/pages"
+scanimage -d "$dev" --source "$source" --mode "$mode" --resolution "$res" \
+  --ald=yes --swdeskew=yes --swcrop=yes --swdespeck=1 --swskip=1 \
+  --format=pnm --batch="$tmp/p%03d.pnm" --batch-print >"$tmp/pages" 2>"$tmp/scan.err" &
+scan_pid=$!
+n=0
+while IFS= read -r _; do n=$((n + 1)); emit "page $n"; done <"$tmp/pages"
+rc=0; wait "$scan_pid" || rc=$?
+scan_pid=""
+# scanimage exits 7 ("out of documents") when the feeder empties: that is success.
+shopt -s nullglob
+pages=("$tmp"/p*.pnm)
+if ((${#pages[@]} == 0)); then
+  msg=$(tail -1 "$tmp/scan.err" | sed 's/^scanimage: //')
+  [[ $msg == *"out of documents"* || -z $msg ]] && msg="Feeder is empty: load the pages and try again"
+  fail "No pages scanned: $msg"
+fi
+((rc == 0 || rc == 7)) || echo "warning: scanner exited $rc: $(tail -1 "$tmp/scan.err")" >&2
+
+emit "status processing"
+list="$tmp/pages.txt"; : >"$list"
+for p in "${pages[@]}"; do
+  base=${p%.pnm}
+  args=()
+  if [[ $mode == Color && -z $force_mode ]]; then
+    # Like ScanSnap's auto colour detection: store near-colourless pages as grey.
+    sat=$(magick "$p" -colorspace HSL -channel G -separate +channel -format '%[fx:mean]' info:)
+    awk -v s="$sat" 'BEGIN{exit !(s < 0.06)}' && args+=(-colorspace Gray)
+  fi
+  # Auto-rotate pages fed upside down or sideways (tesseract orientation detection).
+  rot=$(tesseract "$p" - --psm 0 2>/dev/null | sed -n 's/^Rotate: //p' || true)
+  [[ $rot =~ ^(90|180|270)$ ]] && args+=(-rotate "$rot")
+  if [[ $mode == Lineart ]]; then
+    magick "$p" "${args[@]}" "$base.png"; echo "$base.png" >>"$list"
+  else
+    magick "$p" "${args[@]}" -quality 82 -sampling-factor 4:2:0 -density "$res" -units PixelsPerInch "$base.jpg"
+    echo "$base.jpg" >>"$list"
+  fi
+done
+
+emit "status ocr"
+mkdir -p "$out_dir"
+name=${name:-$(date +%Y_%m_%d_%H_%M_%S)}
+out="$out_dir/${name%.pdf}.pdf"
+[[ -e $out ]] && out="$out_dir/${name%.pdf}-$(date +%H%M%S).pdf"
+say "Running OCR on ${#pages[@]} page(s)..."
+# Build in the temp folder, then move into place so folder watchers see one finished file.
+tesseract "$list" "$tmp/out" -l "$lang" --dpi "$res" pdf 2>/dev/null || fail "OCR failed (is tesseract-data-${lang%%+*} installed?)"
+mv "$tmp/out.pdf" "$out"
+
+emit "saved ${#pages[@]}	$out"
+note "Saved ${#pages[@]} page(s), $(du -h "$out" | cut -f1): $out"
+((open)) && { xdg-open "$out" >/dev/null 2>&1 & }
+exit 0

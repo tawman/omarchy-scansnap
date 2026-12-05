@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "id": "io.github.tawman.scansnap",
+  "name": "ScanSnap",
+  "version": "1.0.0",
+  "author": "Todd A. Wood",
+  "license": "MIT",
+  "description": "One-button document scanning for Fujitsu ScanSnap and fi-series scanners: duplex, deskew, crop, blank-page removal, auto colour, auto-rotate and searchable PDFs (OCR), with your recent scans a click away.",
+  "kinds": ["bar-widget"],
+  "entryPoints": { "barWidget": "BarWidget.qml" },
+  "barWidget": {
+    "displayName": "ScanSnap",
+    "description": "Scan to searchable PDF from the bar, and open or edit recent scans.",
+    "category": "Utilities",
+    "aliases": ["scan", "scanner", "scansnap", "fujitsu", "pdf", "ocr"],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "outputDir": "~/Documents/ScanSnap",
+      "sides": "Both sides",
+      "color": "Auto",
+      "resolution": "300 dpi",
+      "afterScan": "Open in viewer",
+      "ocrLanguage": "eng",
+      "recentCount": 6
+    },
+    "schema": [
+      { "key": "outputDir", "type": "path", "label": "Save scans to", "defaultValue": "~/Documents/ScanSnap" },
+      { "key": "sides", "type": "enum", "label": "Default sides", "options": ["Both sides", "Front only"], "defaultValue": "Both sides" },
+      { "key": "color", "type": "enum", "label": "Default colour", "options": ["Auto", "Colour", "Grey", "Black & white"], "defaultValue": "Auto", "description": "Auto scans in colour and stores pages without colour as grey, like ScanSnap's automatic colour detection." },
+      { "key": "resolution", "type": "enum", "label": "Default quality", "options": ["150 dpi", "300 dpi", "600 dpi"], "defaultValue": "300 dpi" },
+      { "key": "afterScan", "type": "enum", "label": "After a scan", "options": ["Open in viewer", "Open in PDF Arranger", "Do nothing"], "defaultValue": "Open in viewer", "description": "PDF Arranger lets you delete bleed-through or blank pages before the file is used." },
+      { "key": "ocrLanguage", "type": "string", "label": "OCR language (tesseract code, e.g. eng or eng+deu)", "defaultValue": "eng" },
+      { "key": "recentCount", "type": "integer", "label": "Recent scans to show", "min": 3, "max": 12, "step": 1, "defaultValue": 6 }
+    ]
+  }
+}

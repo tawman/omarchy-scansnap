@@ -128,7 +128,27 @@ Panel {
     scanProc.command = scanArgs()
     scanProc.running = true
   }
-  function cancelScan() { if (scanProc.running) scanProc.signal(15) }
+  // Cancel asks the script to stop (it stops its own workers); if it hasn't exited
+  // after a grace period, it is killed.
+  function cancelScan() {
+    if (!scanProc.running) return
+    scanProc.signal(15)
+    killTimer.restart()
+  }
+  Timer { id: killTimer; interval: 10000; onTriggered: if (scanProc.running) scanProc.signal(9) }
+  // Backstop past the script's own one-hour deadline.
+  Timer {
+    interval: 65 * 60 * 1000
+    running: scanProc.running
+    onTriggered: { root.message = strings.t("timedOut"); root.cancelScan() }
+  }
+  // The recent list has its own limits in the script; this one stops a stuck refresh.
+  Timer {
+    interval: 60000
+    running: recentProc.running
+    onTriggered: { recentProc.signal(15); recentKillTimer.restart() }
+  }
+  Timer { id: recentKillTimer; interval: 5000; onTriggered: if (recentProc.running) recentProc.signal(9) }
 
   // Notifications and labels get plain text only: strip anything markup-shaped.
   function plain(s) { return String(s || "").replace(/[<>&]/g, "").slice(0, 200) }
@@ -251,7 +271,7 @@ Panel {
     stdout: SplitParser { onRead: function(line) { root.handleLine(line) } }
     onExited: function(code) {
       if (root.busy) {
-        root.phase = code === 130 || code === 143 ? "cancelled" : "error"
+        root.phase = (code === 130 || code === 143 || code === 137) && root.message === "" ? "cancelled" : "error"
         if (root.phase === "error" && root.message === "") root.message = strings.t("failed")
         root.phaseMs = Date.now()
       }

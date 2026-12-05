@@ -61,5 +61,6 @@
   "delete": "Move to Trash",
   "deleteConfirm": "Move to Trash",
   "deleteFailed": "Couldn't move the scan to the Trash",
-  "deleteMessage": "Move %1 to the Trash?"
+  "deleteMessage": "Move %1 to the Trash?",
+  "timedOut": "The scan took longer than an hour and was stopped"
 }

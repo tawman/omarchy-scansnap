@@ -73,6 +73,25 @@ omarchy bar set io.github.tawman.scansnap outputDir ~/Scans
 omarchy bar set io.github.tawman.scansnap ocrLanguage eng+deu
 ```
 
+## Privacy and limits
+
+- New scans are saved readable by you only (`600`), and a scans folder the plugin
+  creates is private (`700`). Page images while scanning and the thumbnail cache live
+  in `~/.cache/scansnap`, also private. Files already in your folder are left as they are.
+- Every helper (scanner, ImageMagick, tesseract, poppler) runs with a time limit, and
+  **Cancel** stops them all, not just the script; if anything is still running ten
+  seconds later it is killed.
+- One scan is limited to 300 pages, 20 minutes in the feeder, 2 minutes of clean-up per
+  page, OCR time in proportion to the pages, one hour overall, and 8 GB of temporary
+  space (less if the disk is fuller). Raw page images are deleted as each page is done.
+- The recent-scans list gives each PDF 10 seconds for its page count and thumbnail,
+  30 seconds for the whole list, and makes no thumbnail for PDFs over 200 MB.
+
+To change a limit, set the variable in the shell's environment: `SCANSNAP_MAX_PAGES`,
+`SCANSNAP_SCAN_SECONDS`, `SCANSNAP_PAGE_SECONDS`, `SCANSNAP_OCR_PAGE_SECONDS`,
+`SCANSNAP_TOTAL_SECONDS`, `SCANSNAP_TMP_MB`, `SCANSNAP_PROBE_SECONDS`,
+`SCANSNAP_LIST_SECONDS`, `SCANSNAP_THUMB_MAX_MB`.
+
 ## Command line
 
 The plugin's engine is the bundled `scansnap` script, which also works on its own, for

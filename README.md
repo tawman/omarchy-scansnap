@@ -13,8 +13,8 @@ scanners, with the clean-up ScanSnap Manager does on Windows:
 The panel has a **Scan** button with sides, colour and quality choices, and your most
 recent scans with thumbnails: click one to open it, or edit its pages in
 [PDF Arranger](https://github.com/pdfarranger/pdfarranger) (handy for deleting
-bleed-through pages). The trash button moves a scan to the desktop Trash after a
-second click to confirm. Middle-click the bar icon to scan straight away.
+bleed-through pages). The trash button moves a scan to the desktop Trash, after a
+confirmation. Middle-click the bar icon to scan straight away.
 
 ## Requirements
 

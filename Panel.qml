@@ -169,18 +169,20 @@ Panel {
   function openFolder() { Quickshell.execDetached(["xdg-open", root.outputDir]) }
   function copyPath(path) { Quickshell.execDetached(["wl-copy", "--", path]) }
 
-  // Delete = move to the desktop Trash (recoverable). The first click arms the
-  // button for a few seconds; a second click on the same scan trashes it.
-  property string armedDelete: ""
-  function deleteClicked(path) {
-    if (armedDelete !== path) { armedDelete = path; disarmTimer.restart(); return }
-    armedDelete = ""
-    if (trashProc.running || path.indexOf(root.outputDir + "/") !== 0) return
+  // Delete = move to the desktop Trash (recoverable), after the shell's own
+  // confirmation dialog (the one Omarchy uses for deleting clipboard history).
+  property string pendingDelete: ""
+  function deleteClicked(path) { if (path.indexOf(root.outputDir + "/") === 0) pendingDelete = path }
+  function cancelDelete() { pendingDelete = "" }
+  function confirmDelete() {
+    var path = pendingDelete
+    pendingDelete = ""
+    if (path === "" || trashProc.running) return
     if (lastSaved === path) lastSaved = ""
     trashProc.command = ["gio", "trash", "--", path]
     trashProc.running = true
   }
-  Timer { id: disarmTimer; interval: 4000; onTriggered: root.armedDelete = "" }
+  onOpenedChanged: if (!opened) pendingDelete = ""
   Process {
     id: trashProc
     onExited: function(code) {
@@ -327,7 +329,8 @@ Panel {
       anchors.fill: parent
       onCloseRequested: root.close()
       onTabRequested: function(direction) { root.switchPanel(direction) }
-      Keys.onReturnPressed: root.busy ? null : root.startScan()
+      blocked: root.pendingDelete !== ""
+      Keys.onReturnPressed: if (!root.busy && root.pendingDelete === "") root.startScan()
 
       Column {
         id: column
@@ -565,10 +568,9 @@ Panel {
                   onClicked: root.copyPath(rowItem.modelData.path)
                 }
                 PanelActionButton {
-                  readonly property bool armed: root.armedDelete === rowItem.modelData.path
-                  iconText: armed ? "󰗨" : "󰩺"
-                  tooltipText: armed ? strings.t("deleteConfirm") : strings.t("delete")
-                  foreground: armed ? root.bad : root.dim
+                  iconText: "󰩺"
+                  tooltipText: strings.t("delete")
+                  foreground: root.dim
                   hoverColor: root.bad
                   onClicked: root.deleteClicked(rowItem.modelData.path)
                 }
@@ -585,6 +587,25 @@ Panel {
           font.pixelSize: Style.font.caption
           elide: Text.ElideLeft
         }
+      }
+
+      // Delete confirmation over the panel: Esc or a click outside cancels, Enter confirms.
+      ConfirmDialog {
+        id: deleteConfirm
+        anchors.fill: parent
+        z: 10
+        opened: root.pendingDelete !== ""
+        focus: opened
+        selectedIndex: 1
+        message: strings.t("deleteMessage").arg(root.baseName(root.pendingDelete))
+        confirmText: strings.t("deleteConfirm")
+        foreground: root.fg
+        selectedText: root.bad
+        fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+        onCanceled: root.cancelDelete()
+        onConfirmed: root.confirmDelete()
+        onOpenedChanged: if (opened) { selectedIndex = 1; forceActiveFocus() }
+        Keys.onPressed: function(event) { event.accepted = deleteConfirm.handleKey(event) }
       }
     }
   }

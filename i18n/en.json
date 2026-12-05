@@ -59,6 +59,7 @@
   "afterArranger": "Arrange",
   "afterNothing": "Nothing",
   "delete": "Move to Trash",
-  "deleteConfirm": "Click again to move to Trash",
-  "deleteFailed": "Couldn't move the scan to the Trash"
+  "deleteConfirm": "Move to Trash",
+  "deleteFailed": "Couldn't move the scan to the Trash",
+  "deleteMessage": "Move %1 to the Trash?"
 }

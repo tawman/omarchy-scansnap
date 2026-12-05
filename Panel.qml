@@ -35,9 +35,18 @@ Panel {
     return /^[a-z_]{3,8}(\+[a-z_]{3,8})*$/.test(v) ? v : "eng"
   }
   readonly property int recentCount: Math.max(3, Math.min(12, parseInt(setting("recentCount", 6), 10) || 6))
+  // "After a scan" is chosen in the panel and saved to the bar settings, so it sticks.
+  property string afterChoice: ""
+  readonly property var afterLabels: ({ "viewer": "Open in viewer", "arranger": "Open in PDF Arranger", "none": "Do nothing" })
   readonly property string afterScan: {
+    if (afterChoice !== "") return afterChoice
     var v = String(setting("afterScan", "Open in viewer"))
     return v === "Open in PDF Arranger" ? "arranger" : v === "Do nothing" ? "none" : "viewer"
+  }
+  function setAfterScan(v) {
+    if (!(v in afterLabels)) return
+    afterChoice = v
+    Quickshell.execDetached(["omarchy", "bar", "set", root.moduleName, "afterScan", afterLabels[v]])
   }
 
   // Panel choices start from the settings and last for the session.
@@ -397,6 +406,16 @@ Panel {
             options: [{ value: "150", label: "150" }, { value: "300", label: "300 dpi" }, { value: "600", label: "600" }]
             value: root.resolution
             onChanged: function(v) { root.resChoice = v }
+          }
+
+          Section { text: strings.t("afterScan"); height: afterGroup.height; verticalAlignment: Text.AlignVCenter }
+          ButtonGroup {
+            id: afterGroup
+            options: [{ value: "viewer", label: strings.t("afterViewer") }]
+              .concat(root.hasArranger ? [{ value: "arranger", label: strings.t("afterArranger") }] : [])
+              .concat([{ value: "none", label: strings.t("afterNothing") }])
+            value: root.afterScan
+            onChanged: function(v) { root.setAfterScan(v) }
           }
         }
 

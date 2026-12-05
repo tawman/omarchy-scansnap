@@ -7,10 +7,16 @@
   "missingTools": "Missing %1",
   "missingToolsHint": "Install sane, imagemagick and tesseract, then reopen this panel.",
   "scanning": "Scanning…",
-  "scanningPage": { "one": "Scanning · %1 page", "other": "Scanning · %1 pages" },
+  "scanningPage": {
+    "one": "Scanning · %1 page",
+    "other": "Scanning · %1 pages"
+  },
   "processing": "Straightening and cleaning up pages…",
   "ocr": "Making the text searchable…",
-  "saved": { "one": "Saved %1 page", "other": "Saved %1 pages" },
+  "saved": {
+    "one": "Saved %1 page",
+    "other": "Saved %1 pages"
+  },
   "failed": "Scan failed",
   "cancelled": "Scan cancelled",
   "scan": "Scan",
@@ -26,7 +32,10 @@
   "quality": "QUALITY",
   "recent": "RECENT SCANS",
   "noScans": "No scans yet in %1",
-  "pages": { "one": "%1 page", "other": "%1 pages" },
+  "pages": {
+    "one": "%1 page",
+    "other": "%1 pages"
+  },
   "open": "Open",
   "edit": "Edit pages in PDF Arranger",
   "showInFolder": "Show in folder",
@@ -34,9 +43,19 @@
   "openFolder": "Open scans folder",
   "refresh": "Refresh",
   "justNow": "just now",
-  "minutesAgo": { "one": "%1 min ago", "other": "%1 min ago" },
-  "hoursAgo": { "one": "%1 hour ago", "other": "%1 hours ago" },
+  "minutesAgo": {
+    "one": "%1 min ago",
+    "other": "%1 min ago"
+  },
+  "hoursAgo": {
+    "one": "%1 hour ago",
+    "other": "%1 hours ago"
+  },
   "tooltip": "ScanSnap: %1",
   "tooltipIdle": "Scan a document",
-  "middleClickHint": "Middle-click: scan with these settings"
+  "middleClickHint": "Middle-click: scan with these settings",
+  "afterScan": "THEN",
+  "afterViewer": "View",
+  "afterArranger": "Arrange",
+  "afterNothing": "Nothing"
 }

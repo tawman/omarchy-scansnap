@@ -169,6 +169,26 @@ Panel {
   function openFolder() { Quickshell.execDetached(["xdg-open", root.outputDir]) }
   function copyPath(path) { Quickshell.execDetached(["wl-copy", "--", path]) }
 
+  // Delete = move to the desktop Trash (recoverable). The first click arms the
+  // button for a few seconds; a second click on the same scan trashes it.
+  property string armedDelete: ""
+  function deleteClicked(path) {
+    if (armedDelete !== path) { armedDelete = path; disarmTimer.restart(); return }
+    armedDelete = ""
+    if (trashProc.running || path.indexOf(root.outputDir + "/") !== 0) return
+    if (lastSaved === path) lastSaved = ""
+    trashProc.command = ["gio", "trash", "--", path]
+    trashProc.running = true
+  }
+  Timer { id: disarmTimer; interval: 4000; onTriggered: root.armedDelete = "" }
+  Process {
+    id: trashProc
+    onExited: function(code) {
+      if (code !== 0) Quickshell.execDetached(["notify-send", "-a", "ScanSnap", "ScanSnap", strings.t("deleteFailed")])
+      root.refreshRecent()
+    }
+  }
+
   function baseName(path) { return String(path).replace(/^.*\//, "") }
   function sizeText(bytes) {
     var b = Number(bytes) || 0
@@ -543,6 +563,14 @@ Panel {
                 PanelActionButton {
                   iconText: "󰆏"; tooltipText: strings.t("copyPath"); foreground: root.dim
                   onClicked: root.copyPath(rowItem.modelData.path)
+                }
+                PanelActionButton {
+                  readonly property bool armed: root.armedDelete === rowItem.modelData.path
+                  iconText: armed ? "󰗨" : "󰩺"
+                  tooltipText: armed ? strings.t("deleteConfirm") : strings.t("delete")
+                  foreground: armed ? root.bad : root.dim
+                  hoverColor: root.bad
+                  onClicked: root.deleteClicked(rowItem.modelData.path)
                 }
               }
             }

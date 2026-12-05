@@ -57,5 +57,8 @@
   "afterScan": "THEN",
   "afterViewer": "View",
   "afterArranger": "Arrange",
-  "afterNothing": "Nothing"
+  "afterNothing": "Nothing",
+  "delete": "Move to Trash",
+  "deleteConfirm": "Click again to move to Trash",
+  "deleteFailed": "Couldn't move the scan to the Trash"
 }

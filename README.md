@@ -26,6 +26,20 @@ sudo pacman -S pdfarranger   # optional, for the Edit button
 The scanner must show up in `scanimage -L` as a `fujitsu:` device. The ScanSnap S1500
 works with SANE's built-in `fujitsu` backend; no firmware or extra driver is needed.
 
+## Install
+
+```bash
+omarchy plugin add https://github.com/tawman/omarchy-scansnap.git --enable
+```
+
+## Remove
+
+```bash
+omarchy plugin remove io.github.tawman.scansnap
+```
+
+Removing the plugin leaves your scans and the thumbnail cache (`~/.cache/scansnap`) in place.
+
 ## Settings
 
 | Setting | Default |
@@ -38,7 +52,8 @@ works with SANE's built-in `fujitsu` backend; no firmware or extra driver is nee
 | OCR language | `eng` (any tesseract code, e.g. `eng+deu`) |
 | Recent scans to show | 6 |
 
-Choices made in the panel last until the shell restarts; the settings are the defaults.
+Sides, colour and quality chosen in the panel last until the shell restarts; the settings
+are the defaults. The panel's THEN choice (view, arrange or nothing) is saved.
 
 If the scans folder is on a separate drive whose top folder belongs to root, the
 desktop can't create that drive's Trash folder and the trash button reports an error.

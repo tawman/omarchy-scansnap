@@ -31,10 +31,9 @@ total_deadline=${SCANSNAP_TOTAL_SECONDS:-3600} # the whole job
 tmp_budget_mb=${SCANSNAP_TMP_MB:-8192}         # temporary page images
 probe_seconds=${SCANSNAP_PROBE_SECONDS:-10}    # -R: one PDF's page count or thumbnail
 list_seconds=${SCANSNAP_LIST_SECONDS:-30}      # -R: the whole listing
-thumb_max_mb=${SCANSNAP_THUMB_MAX_MB:-200}     # -R: larger PDFs get no thumbnail
+thumb_max_mb=${SCANSNAP_THUMB_MAX_MB:-200}     # -R: larger PDFs get no page count or thumbnail
 
 out_dir=${SCANSNAP_DIR:-$HOME/Documents/ScanSnap}
-cache_root=${XDG_CACHE_HOME:-$HOME/.cache}/scansnap
 source="ADF Duplex" mode=Color res=300 name="" open=0 force_mode="" lang=eng quiet=0 progress=0 recent=0
 while getopts "sgbr:n:o:l:OqPR:h" opt; do
   case $opt in
@@ -72,6 +71,27 @@ run() {
   wait "$pid"
 }
 
+# ---- private folders -----------------------------------------------------------
+# private_dir DIR: create DIR (mode 700) or check an existing one before using it:
+# it must be a real folder, not a symbolic link, and owned by you. Only then are its
+# permissions tightened. Prints the folder's resolved path, which callers use for every
+# later write so a path swapped after the check is not followed.
+private_dir() {
+  local d=$1
+  [[ -L $d ]] && { echo "scansnap: refusing $d: it is a symbolic link" >&2; return 1; }
+  [[ -e $d ]] || mkdir -m 700 -- "$d" || return 1
+  [[ -d $d && ! -L $d ]] || { echo "scansnap: refusing $d: not a folder" >&2; return 1; }
+  [[ $(stat -c %u -- "$d") == "$(id -u)" ]] || { echo "scansnap: refusing $d: not owned by you" >&2; return 1; }
+  chmod 700 -- "$d" || return 1
+  realpath -e -- "$d"
+}
+# The scansnap cache folder inside your cache folder (XDG_CACHE_HOME may itself be a
+# link, as some setups make it; the folders scansnap owns may not be).
+cache_base() {
+  local base=${XDG_CACHE_HOME:-$HOME/.cache}
+  mkdir -p -- "$base" && private_dir "$base/scansnap"
+}
+
 # ---- recent scans ------------------------------------------------------------
 # One TSV line per PDF, newest first:  MTIME<TAB>BYTES<TAB>PAGES<TAB>THUMB_PATH<TAB>PDF_PATH
 # Each probe has its own time limit, the listing has an overall one, and PDFs over
@@ -79,39 +99,45 @@ run() {
 if ((recent > 0)); then
   [[ $recent =~ ^[0-9]{1,2}$ ]] || exit 2
   [[ -d $out_dir ]] || exit 0
+  start=$SECONDS
+  # Seconds left of the listing's overall deadline, capped at CAP.
+  left() { local l=$(( list_seconds - (SECONDS - start) )); (( l > $1 )) && l=$1; echo "$l"; }
   trap 'stop_children; exit 143' TERM INT
-  cache="$cache_root/thumbs"
-  mkdir -p "$cache"; chmod 700 "$cache_root" "$cache"
+  root=$(cache_base) && cache=$(private_dir "$root/thumbs") || exit 1
+  work=$(mktemp -d "$cache/.list.XXXXXX")
+  trap 'rm -rf "$work"' EXIT
   have_info=0 have_ppm=0
   command -v pdfinfo >/dev/null && have_info=1
   command -v pdftoppm >/dev/null && have_ppm=1
-  start=$SECONDS
-  run "$probe_seconds" find "$out_dir" -maxdepth 1 -type f -iname '*.pdf' -printf '%T@\t%s\t%p\n' 2>/dev/null >"$cache/.list.$$" || true
+  # (timeout 0 would mean no limit, so a used-up deadline skips the step instead)
+  t=$(left "$list_seconds"); ((t > 0)) || exit 0
+  run "$t" find "$out_dir" -maxdepth 1 -type f -iname '*.pdf' -printf '%T@\t%s\t%p\n' 2>/dev/null >"$work/all" || true
   # Sort into a file, then take the top: a pipe into head would SIGPIPE sort under pipefail.
-  sort -rn -o "$cache/.list.$$" "$cache/.list.$$"
-  head -n "$recent" "$cache/.list.$$" >"$cache/.top.$$"
-  rm -f "$cache/.list.$$"
+  t=$(left "$list_seconds"); ((t > 0)) || exit 0
+  run "$t" sort -rn -o "$work/all" "$work/all" || exit 0
+  head -n "$recent" "$work/all" >"$work/top"
   while IFS=$'\t' read -r mtime size path; do
     pages="" thumb=""
-    if ((SECONDS - start < list_seconds)); then
-      if ((have_info)); then
-        run "$probe_seconds" pdfinfo "$path" >"$cache/.info.$$" 2>/dev/null || : >"$cache/.info.$$"
-        pages=$(sed -n 's/^Pages: *//p' "$cache/.info.$$"); rm -f "$cache/.info.$$"
+    # PDFs over the size limit get neither a page count nor a thumbnail.
+    if ((size <= thumb_max_mb * 1048576)); then
+      if ((have_info)) && t=$(left "$probe_seconds") && ((t > 0)); then
+        run "$t" pdfinfo "$path" >"$work/info" 2>/dev/null || : >"$work/info"
+        pages=$(sed -n 's/^Pages: *//p' "$work/info")
       fi
       if ((have_ppm)); then
         key=$(printf '%s\t%s' "$path" "$mtime" | md5sum | cut -c1-32)
         thumb="$cache/$key.png"
         if [[ ! -s $thumb ]]; then
-          if ((size <= thumb_max_mb * 1048576)); then
-            run "$probe_seconds" pdftoppm -png -singlefile -f 1 -l 1 -scale-to 160 "$path" "${thumb%.png}" 2>/dev/null || true
+          if t=$(left "$probe_seconds") && ((t > 0)); then
+            run "$t" pdftoppm -png -singlefile -f 1 -l 1 -scale-to 160 "$path" "$work/thumb" 2>/dev/null \
+              && [[ -s $work/thumb.png ]] && mv -f "$work/thumb.png" "$thumb"
           fi
           [[ -s $thumb ]] || thumb=""
         fi
       fi
     fi
     printf '%s\t%s\t%s\t%s\t%s\n' "${mtime%.*}" "$size" "${pages//[^0-9]/}" "$thumb" "$path"
-  done <"$cache/.top.$$"
-  rm -f "$cache/.top.$$"
+  done <"$work/top"
   # Keep the cache small: drop thumbnails not used for 30 days.
   find "$cache" -maxdepth 1 -type f -name '*.png' -atime +30 -delete 2>/dev/null || true
   exit 0
@@ -147,12 +173,15 @@ fi
 [[ -n $dev ]] || fail "No Fujitsu scanner found (is it on and the lid open?)"
 
 # Page images go to a private folder on disk (not tmpfs: a 600 dpi batch is large).
-mkdir -p "$cache_root/work"; chmod 700 "$cache_root" "$cache_root/work"
-tmp=$(mktemp -d "$cache_root/work/scan.XXXXXX")
+root=$(cache_base) && workdir=$(private_dir "$root/work") || fail "Can't use the cache folder for scanning"
+tmp=$(mktemp -d "$workdir/scan.XXXXXX")
 free_mb=$(df -Pm "$tmp" | awk 'NR==2{print $4}')
 budget_mb=$(( free_mb - 1024 < tmp_budget_mb ? free_mb - 1024 : tmp_budget_mb ))
-((budget_mb >= 256)) || fail "Not enough free disk space for a scan (${free_mb} MB free)"
+((budget_mb >= 256)) || { rm -rf "$tmp"; fail "Not enough free disk space for a scan (${free_mb} MB free)"; }
 used_mb() { du -sm "$tmp" 2>/dev/null | cut -f1; }
+over_msg="Stopped: the scan used more than ${budget_mb} MB of temporary space"
+# No single file this job writes may exceed the budget (bash counts 1 KiB blocks)...
+ulimit -f $(( budget_mb * 1024 ))
 
 # Whole-job deadline: a watchdog in the background stops this script. Its output is
 # detached so nothing waiting on this script's stdout is held open by it.
@@ -160,9 +189,18 @@ used_mb() { du -sm "$tmp" 2>/dev/null | cut -f1; }
 ( sleep "$total_deadline" & s=$!; trap 'kill $s 2>/dev/null; exit 0' TERM; wait $s && kill -TERM $$ ) </dev/null >/dev/null 2>&1 &
 watchdog=$!
 disown "$watchdog" 2>/dev/null || true
-cleanup() { kill "$watchdog" 2>/dev/null; stop_children; rm -rf "$tmp"; }
+# ...and the job as a whole is held to it in every phase: a watcher checks the temporary
+# folder every 2 seconds and stops the job (and its workers) when it goes over.
+( trap 'exit 0' TERM
+  while sleep 2; do
+    (( $(du -sm "$tmp" 2>/dev/null | cut -f1) > budget_mb )) && { : >"$tmp/.over"; kill -TERM $$; exit 0; }
+  done ) </dev/null >/dev/null 2>&1 &
+spacewatch=$!
+disown "$spacewatch" 2>/dev/null || true
+cleanup() { kill "$watchdog" "$spacewatch" 2>/dev/null; stop_children; rm -rf "$tmp"; }
 trap cleanup EXIT
-trap 'emit "error Cancelled"; exit 130' TERM INT
+on_term() { [[ -e $tmp/.over ]] && fail "$over_msg"; emit "error Cancelled"; exit 130; }
+trap on_term TERM INT
 
 # ImageMagick's own resource limits (per process).
 magick_limits=(-limit memory 1GiB -limit map 2GiB -limit disk "${budget_mb}MiB" -limit time "$page_seconds")
@@ -178,7 +216,7 @@ n=0 over=""
 while IFS= read -r _; do
   n=$((n + 1)); emit "page $n"
   if ((n >= max_pages)); then over="Stopped at $max_pages pages (the limit for one scan)"; fi
-  if [[ -z $over ]] && (( $(used_mb) > budget_mb )); then over="Stopped: the scan used more than ${budget_mb} MB of temporary space"; fi
+  if [[ -z $over ]] && (( $(used_mb) > budget_mb )); then over=$over_msg; fi
   if [[ -n $over ]]; then kill -TERM "$scan_pid" 2>/dev/null; break; fi
 done <"$tmp/pages"
 rc=0; wait "$scan_pid" || rc=$?

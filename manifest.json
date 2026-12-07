@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "io.github.tawman.scansnap",
   "name": "ScanSnap",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "author": "Todd A. Wood",
   "license": "MIT",
   "description": "One-button document scanning for Fujitsu ScanSnap and fi-series scanners: duplex, deskew, crop, blank-page removal, auto colour, auto-rotate and searchable PDFs (OCR), with your recent scans a click away.",

@@ -123,7 +123,7 @@ Panel {
   }
 
   function startScan() {
-    if (busy) return
+    if (busy || scanProc.running) return   // a cancelled scan may still be shutting down
     phase = "scanning"; pageCount = 0; message = ""; phaseMs = Date.now()
     scanProc.command = scanArgs()
     scanProc.running = true
@@ -270,6 +270,7 @@ Panel {
     id: scanProc
     stdout: SplitParser { onRead: function(line) { root.handleLine(line) } }
     onExited: function(code) {
+      killTimer.stop()   // armed for this run only: never let it reach the next scan
       if (root.busy) {
         root.phase = (code === 130 || code === 143 || code === 137) && root.message === "" ? "cancelled" : "error"
         if (root.phase === "error" && root.message === "") root.message = strings.t("failed")
@@ -284,6 +285,7 @@ Panel {
   Process {
     id: recentProc
     command: ["bash", root.script, "-R", String(root.recentCount), "-o", root.outputDir]
+    onExited: recentKillTimer.stop()   // armed for this refresh only
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {

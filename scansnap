@@ -70,6 +70,15 @@ run() {
   local pid=$!
   wait "$pid"
 }
+# run_capped KB SECONDS CMD...: like run, but no file the worker writes may grow past KB.
+# The cap is set in a subshell because a lowered file-size limit can't be raised again.
+run_capped() {
+  local kb=$1 secs=$2; shift 2
+  ((kb > 0)) || fail "$over_msg"
+  ( ulimit -f "$kb" && exec timeout --kill-after=5 "$secs" "$@" ) &
+  local pid=$!
+  wait "$pid"
+}
 
 # ---- private folders -----------------------------------------------------------
 # private_dir DIR: create DIR (mode 700) or check an existing one before using it:
@@ -178,10 +187,18 @@ tmp=$(mktemp -d "$workdir/scan.XXXXXX")
 free_mb=$(df -Pm "$tmp" | awk 'NR==2{print $4}')
 budget_mb=$(( free_mb - 1024 < tmp_budget_mb ? free_mb - 1024 : tmp_budget_mb ))
 ((budget_mb >= 256)) || { rm -rf "$tmp"; fail "Not enough free disk space for a scan (${free_mb} MB free)"; }
-used_mb() { du -sm "$tmp" 2>/dev/null | cut -f1; }
 over_msg="Stopped: the scan used more than ${budget_mb} MB of temporary space"
-# No single file this job writes may exceed the budget (bash counts 1 KiB blocks)...
+# room_kb: what is left of the budget now, in KiB (the unit bash's ulimit -f uses).
+room_kb() { echo $(( budget_mb * 1024 - $(du -sk "$tmp" 2>/dev/null | cut -f1) )); }
+# Every write is held to what is left of the budget when it starts (run_capped), so a
+# file can't take more than the job has left. As a backstop, nothing exceeds the budget.
 ulimit -f $(( budget_mb * 1024 ))
+
+# The scanner is held to a letter-size page (its default), so the largest page it can
+# send is known: an uncompressed PNM of 8.5 x 11 in at this resolution and mode.
+case $mode in Color) bits=24 ;; Gray) bits=8 ;; *) bits=1 ;; esac
+page_kb=$(( ((res * 17 + 1) / 2 + 1) * (res * 11 + 1) * bits / 8 / 1024 + 64 ))
+((page_kb <= budget_mb * 1024)) || { rm -rf "$tmp"; fail "Not enough free disk space for one page at ${res} dpi"; }
 
 # Whole-job deadline: a watchdog in the background stops this script. Its output is
 # detached so nothing waiting on this script's stdout is held open by it.
@@ -202,21 +219,22 @@ trap cleanup EXIT
 on_term() { [[ -e $tmp/.over ]] && fail "$over_msg"; emit "error Cancelled"; exit 130; }
 trap on_term TERM INT
 
-# ImageMagick's own resource limits (per process).
-magick_limits=(-limit memory 1GiB -limit map 2GiB -limit disk "${budget_mb}MiB" -limit time "$page_seconds")
 
 emit "status scanning"
 say "Scanning ($source, $mode, ${res} dpi)..."
 mkfifo "$tmp/pages"
-timeout --kill-after=5 "$scan_deadline" scanimage -d "$dev" --source "$source" --mode "$mode" --resolution "$res" \
-  --ald=yes --swdeskew=yes --swcrop=yes --swdespeck=1 --swskip=1 \
-  --format=pnm --batch="$tmp/p%03d.pnm" --batch-print >"$tmp/pages" 2>"$tmp/scan.err" &
+# Each page file is capped at the largest page; the loop below stops the feeder before
+# a page that might not fit in what is left of the budget can start.
+( ulimit -f "$page_kb" && exec timeout --kill-after=5 "$scan_deadline" scanimage -d "$dev" --source "$source" \
+  --mode "$mode" --resolution "$res" --page-width 215.872 --page-height 279.364 --ald=yes --swdeskew=yes --swcrop=yes --swdespeck=1 --swskip=1 \
+  --format=pnm --batch="$tmp/p%03d.pnm" --batch-print ) >"$tmp/pages" 2>"$tmp/scan.err" &
 scan_pid=$!
 n=0 over=""
 while IFS= read -r _; do
   n=$((n + 1)); emit "page $n"
   if ((n >= max_pages)); then over="Stopped at $max_pages pages (the limit for one scan)"; fi
-  if [[ -z $over ]] && (( $(used_mb) > budget_mb )); then over=$over_msg; fi
+  # The page being scanned now is at most page_kb, so stop unless that much is still free.
+  if [[ -z $over ]] && (( $(room_kb) < page_kb )); then over=$over_msg; fi
   if [[ -n $over ]]; then kill -TERM "$scan_pid" 2>/dev/null; break; fi
 done <"$tmp/pages"
 rc=0; wait "$scan_pid" || rc=$?
@@ -237,22 +255,27 @@ list="$tmp/pages.txt"; : >"$list"
 for p in "${pages[@]}"; do
   base=${p%.pnm}
   args=()
+  # Each step may write only what is left of the budget, and ImageMagick's own disk
+  # cache is held to the same amount.
+  room=$(room_kb)
+  magick_limits=(-limit memory 1GiB -limit map 2GiB -limit disk "$(( room > 1024 ? room / 1024 : 1 ))MiB" -limit time "$page_seconds")
   if [[ $mode == Color && -z $force_mode ]]; then
     # Like ScanSnap's auto colour detection: store near-colourless pages as grey.
-    run "$page_seconds" magick "${magick_limits[@]}" "$p" -colorspace HSL -channel G -separate +channel -format '%[fx:mean]' info: >"$tmp/sat" \
+    run_capped "$room" "$page_seconds" magick "${magick_limits[@]}" "$p" -colorspace HSL -channel G -separate +channel -format '%[fx:mean]' info: >"$tmp/sat" \
       || fail "Page clean-up failed or took longer than $page_seconds seconds"
     awk 'NR==1{exit !($1 < 0.06)}' "$tmp/sat" && args+=(-colorspace Gray)
   fi
   # Auto-rotate pages fed upside down or sideways (tesseract orientation detection).
-  run "$page_seconds" tesseract "$p" - --psm 0 >"$tmp/osd" 2>/dev/null || : >"$tmp/osd"
+  run_capped "$(room_kb)" "$page_seconds" tesseract "$p" - --psm 0 >"$tmp/osd" 2>/dev/null || : >"$tmp/osd"
   rot=$(sed -n 's/^Rotate: //p' "$tmp/osd")
   [[ $rot =~ ^(90|180|270)$ ]] && args+=(-rotate "$rot")
+  room=$(room_kb)
   if [[ $mode == Lineart ]]; then
-    run "$page_seconds" magick "${magick_limits[@]}" "$p" "${args[@]}" "$base.png" \
+    run_capped "$room" "$page_seconds" magick "${magick_limits[@]}" "$p" "${args[@]}" "$base.png" \
       || fail "Page clean-up failed or took longer than $page_seconds seconds"
     echo "$base.png" >>"$list"
   else
-    run "$page_seconds" magick "${magick_limits[@]}" "$p" "${args[@]}" -quality 82 -sampling-factor 4:2:0 \
+    run_capped "$room" "$page_seconds" magick "${magick_limits[@]}" "$p" "${args[@]}" -quality 82 -sampling-factor 4:2:0 \
       -density "$res" -units PixelsPerInch "$base.jpg" \
       || fail "Page clean-up failed or took longer than $page_seconds seconds"
     echo "$base.jpg" >>"$list"
@@ -268,7 +291,8 @@ out="$out_dir/${name%.pdf}.pdf"
 say "Running OCR on ${#pages[@]} page(s)..."
 ocr_deadline=$(( ocr_page_seconds * ${#pages[@]} + 60 ))
 # Build in the private temp folder, then move into place so folder watchers see one finished file.
-run "$ocr_deadline" tesseract "$list" "$tmp/out" -l "$lang" --dpi "$res" pdf 2>/dev/null \
+# The page images stay until OCR finishes, so the PDF gets only what is left beside them.
+run_capped "$(room_kb)" "$ocr_deadline" tesseract "$list" "$tmp/out" -l "$lang" --dpi "$res" pdf 2>/dev/null \
   || fail "OCR failed or took longer than $ocr_deadline seconds (is tesseract-data-${lang%%+*} installed?)"
 chmod 600 "$tmp/out.pdf"
 mv "$tmp/out.pdf" "$out"
